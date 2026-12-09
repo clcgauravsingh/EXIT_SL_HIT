@@ -1,0 +1,4 @@
+# Har line mein ek stock. Naya share lo to bas ek nayi line jodo.
+#   RELIANCE                  -> aaj se track hoga
+#   TATASTEEL,2026-12-05      -> khareedne ki date ke saath (YYYY-MM-DD), behtar hai
+# SL hit hone par us stock ki line hata do. '#' wali line ignore hoti hai.
