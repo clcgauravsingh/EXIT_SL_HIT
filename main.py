@@ -107,7 +107,7 @@ def main():
     syms = {s for s, _ in positions}
     st["first_seen"] = {k: v for k, v in st["first_seen"].items() if k in syms}
     st["armed"] = {k: v for k, v in st["armed"].items() if k.split("|")[0] in syms}
-    msgs = []
+    msgs, below = [], []
     for sym, d in positions:
         undated = d is None
         if undated:
@@ -127,8 +127,7 @@ def main():
                     else:
                         if key not in st["announced"]:
                             st["announced"].append(key)
-                            msgs.append(f"{sym}: abhi SL {r['sl_now']:.2f} se neeche (last {r['last']:.2f}). "
-                                        f"Alert tab aayega jab upar jaakar wapas SL touch kare.")
+                            below.append(f"{sym}: SL {r['sl_now']:.2f} | Last {r['last']:.2f}")
                         continue
                 else:
                     r = evaluate(df, d, arm_from=st["armed"][key])
@@ -156,6 +155,9 @@ def main():
     st["alerted"] = [k for k in st["alerted"] if k.split("|")[0] in syms]
     st["announced"] = [k for k in st["announced"] if k.split("|")[0] in syms]
     st["warned"] = [s for s in st["warned"] if s in syms]
+    if below:   # SL se neeche wale stocks: sabse baad mein, 3 khaali line ke gap ke saath
+        msgs.append("\n\n" + f"SL se NEECHE ({len(below)} stocks) - alert tab aayega jab upar jaakar "
+                    "wapas SL touch kare:\n" + "\n".join(below))
     if msgs:
         tg_many(msgs)
     json.dump(st, open(STATE, "w"), indent=1, sort_keys=True)
