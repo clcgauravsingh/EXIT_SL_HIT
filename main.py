@@ -37,12 +37,12 @@ def parse_positions(text):
         if not line:
             continue
         parts = [p for p in re.split(r"[,\s]+", line) if p]
-        sym = parts[0].upper().replace(".NS", "")
+        sym = re.sub(r"-(E|BE|BL|BZ|SM|ST)$", "", parts[0].upper().replace(".NS", ""))
         out.append((sym, parse_date(parts[1]) if len(parts) > 1 else None))
     return out
 
 
-def evaluate(df, entry):
+def evaluate(df, entry, arm_from=None):
     """df: daily bars (index = dates, cols High/Low/Close). entry: date of purchase."""
     idx = df.index[df.index <= pd.Timestamp(entry)]
     if len(idx) == 0:
@@ -54,13 +54,14 @@ def evaluate(df, entry):
     hit = None
     for ts, row in df.iloc[pos + 1:].iterrows():
         sl = max(entry_level, peak - bottom)
-        if row["Low"] <= sl:
+        counts = arm_from is None or ts > pd.Timestamp(arm_from)
+        if counts and row["Low"] <= sl:
             hit = dict(date=ts.date(), sl=sl, low=float(row["Low"]), close=float(row["Close"]))
             break
         peak = max(peak, float(row["High"]))
     sl_now = max(entry_level, peak - bottom)
     last = float(df["Close"].iloc[-1])
-    if hit is None and pos == len(df) - 1 and last <= sl_now:   # bought today, already below SL
+    if arm_from is None and hit is None and pos == len(df) - 1 and last <= sl_now:   # bought today, already below SL
         hit = dict(date=df.index[-1].date(), sl=sl_now, low=float(df["Low"].iloc[-1]), close=last)
     return dict(bottom=bottom, entry_level=entry_level, peak=peak, sl_now=sl_now, last=last, hit=hit)
 
@@ -82,6 +83,17 @@ def tg(text):
                   data={"chat_id": chat, "text": text}, timeout=30)
 
 
+def tg_many(msgs, limit=3800):
+    """Send messages, packing several into one Telegram message (never splitting one)."""
+    cur = ""
+    for m in msgs:
+        if cur and len(cur) + len(m) + 2 > limit:
+            tg(cur); cur = ""
+        cur = (cur + "\n\n" + m) if cur else m
+    if cur:
+        tg(cur)
+
+
 def main():
     ist_today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).date()
     text = open(POS_FILE).read() if os.path.exists(POS_FILE) else ""
@@ -90,19 +102,36 @@ def main():
     except ValueError as e:
         tg(f"SL-Watch: positions.txt mein galti: {e}"); return
     st = json.load(open(STATE)) if os.path.exists(STATE) else {}
-    for k in ("first_seen", "alerted", "announced", "warned"):
-        st.setdefault(k, {} if k == "first_seen" else [])
+    for k in ("first_seen", "armed", "alerted", "announced", "warned"):
+        st.setdefault(k, {} if k in ("first_seen", "armed") else [])
     syms = {s for s, _ in positions}
     st["first_seen"] = {k: v for k, v in st["first_seen"].items() if k in syms}
+    st["armed"] = {k: v for k, v in st["armed"].items() if k.split("|")[0] in syms}
     msgs = []
     for sym, d in positions:
-        if d is None:
+        undated = d is None
+        if undated:
             d = parse_date(st["first_seen"].setdefault(sym, ist_today.isoformat()))
         key = f"{sym}|{d.isoformat()}"
         if key in st["alerted"]:
             continue
         try:
-            r = evaluate(get_history(sym), d)
+            df = get_history(sym)
+            r = evaluate(df, d)
+            if undated:   # purani holding, khareed ki date nahi pata: alert tabhi jab SL ke upar se girke touch kare
+                if key not in st["armed"]:
+                    if r["hit"] is None and r["last"] > r["sl_now"]:
+                        prev = df.index[-2] if len(df) > 1 else df.index[-1]
+                        st["armed"][key] = prev.date().isoformat()
+                        r = evaluate(df, d, arm_from=st["armed"][key])
+                    else:
+                        if key not in st["announced"]:
+                            st["announced"].append(key)
+                            msgs.append(f"{sym}: abhi SL {r['sl_now']:.2f} se neeche (last {r['last']:.2f}). "
+                                        f"Alert tab aayega jab upar jaakar wapas SL touch kare.")
+                        continue
+                else:
+                    r = evaluate(df, d, arm_from=st["armed"][key])
         except Exception as e:
             if sym not in st["warned"]:
                 st["warned"].append(sym)
@@ -128,7 +157,7 @@ def main():
     st["announced"] = [k for k in st["announced"] if k.split("|")[0] in syms]
     st["warned"] = [s for s in st["warned"] if s in syms]
     if msgs:
-        tg("\n\n".join(msgs))
+        tg_many(msgs)
     json.dump(st, open(STATE, "w"), indent=1, sort_keys=True)
 
 
